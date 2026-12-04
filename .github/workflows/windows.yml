@@ -1,0 +1,52 @@
+name: QLPM LVX 2.0 Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - name: Extract uploaded source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -LiteralPath 'QLPM_LVX_2.0_GitHub_Source (1).zip' -DestinationPath source
+          if (!(Test-Path source/go.mod)) { throw 'go.mod missing from source archive' }
+      - name: Test
+        working-directory: source
+        run: go test -v ./...
+      - name: Build Windows applications and standalone installers
+        working-directory: source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force bin, dist | Out-Null
+          $env:CGO_ENABLED = '0'
+          $env:GOARCH = 'amd64'
+          go build -trimpath -ldflags '-s -w -H=windowsgui -X main.role=teacher' -o bin/QLPM_LVX_Teacher.exe ./cmd/qlpm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -tags studentbuild -trimpath -ldflags '-s -w -H=windowsgui -X main.role=student' -o bin/QLPM_LVX_Student.exe ./cmd/qlpm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($role in @('Teacher','Student')) {
+            Copy-Item "bin/QLPM_LVX_$role.exe" cmd/setup/payload.exe -Force
+            $hash = (Get-FileHash cmd/setup/payload.exe -Algorithm SHA256).Hash.ToLower()
+            $ld = "-s -w -H=windowsgui -X main.role=$($role.ToLower()) -X main.expected=$hash"
+            go build -tags setupbuild -trimpath -ldflags $ld -o "dist/${role}_Setup.exe" ./cmd/setup
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Remove-Item cmd/setup/payload.exe
+          Get-FileHash bin/*.exe, dist/*.exe -Algorithm SHA256 | Out-File -Encoding utf8 dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QLPM-LVX-2.0-Windows
+          path: |
+            source/bin/*.exe
+            source/dist/*
+          if-no-files-found: error
